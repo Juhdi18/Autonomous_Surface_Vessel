@@ -1,0 +1,33 @@
+<?xml version="1.0"?>
+<launch>
+  <arg name="x" default="0.0"/>
+  <arg name="y" default="0.0"/>
+  <arg name="z" default="0.0"/> 
+
+  <!-- <include file="$(find gazebo_ros)/launch/empty_world.launch">
+    <arg name="paused" value="false"/>
+    <arg name="use_sim_time" value="true"/>
+    <arg name="gui" value="true"/>
+    <arg name="headless" value="false"/>
+    <arg name="debug" value="false"/>
+  </include> -->
+
+  <include file="$(find uuv_gazebo_worlds)/launch/ocean_waves.launch">
+    <arg name="paused" value="false"/>
+    <arg name="gui" value="true"/>
+  </include>
+
+  <param name="robot_description" 
+         command="$(find xacro)/xacro '$(find skripsi)/urdf/catamaran.urdf.xacro'" />
+
+  <node name="spawn_catamaran" pkg="gazebo_ros" type="spawn_model" output="screen"
+        args="-urdf -model catamaran -param robot_description -x $(arg x) -y $(arg y) -z $(arg z)" />
+
+  <node name="robot_state_publisher" pkg="robot_state_publisher" type="robot_state_publisher" />
+  <node name="joint_state_publisher" pkg="joint_state_publisher" type="joint_state_publisher" />
+
+  <node name="buoyancy_node" pkg="skripsi" 
+      type="buoyancy_node.py" output="screen"
+      launch-prefix="bash -c 'sleep 5; $0 $@' "/>
+
+</launch>

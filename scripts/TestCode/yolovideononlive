@@ -1,0 +1,168 @@
+#!/home/juhdi/Skripsi_ws/src/skripsi/yolo39_env/bin/python
+
+import cv2
+import numpy as np
+import rospy
+import torch
+import time
+from geometry_msgs.msg import Twist
+from ultralytics import YOLO
+
+from GeometryUtils import draw_lines_and_compute_angle
+
+torch.backends.cudnn.benchmark = True
+
+# ──────────────────────────────────────────────
+# Konfigurasi
+# ──────────────────────────────────────────────
+MODEL_PATH  = '/home/juhdi/Skripsi_ws/src/skripsi/model/bestn.pt'
+VIDEO_PATH  = '/home/juhdi/Skripsi_ws/src/skripsi/data/3.mp4'
+DEBUG       = True     
+
+current_angle  = [0.0, 0.0, 0.0]  
+
+def publish_angle(pub):
+    global current_angle
+    twist = Twist()
+    if len(current_angle) >= 3:
+        twist.angular.z = current_angle[2]
+    pub.publish(twist)
+
+def main():
+    fps = 0
+    fps_counter = 0
+    fps_timer = time.time()
+
+    global current_angle
+
+    # ── Inisialisasi ROS ──────────────────────
+    rospy.init_node('Cam_node', anonymous=True)
+    pub  = rospy.Publisher('/camera_angle', Twist, queue_size=10)
+
+    # ── Inisialisasi Video ───────────────────
+    cap = cv2.VideoCapture(VIDEO_PATH)
+
+    if not cap.isOpened():
+        rospy.logerr(f"Tidak bisa membuka video: {VIDEO_PATH}")
+        return
+
+    # Ambil FPS asli dari file video
+    video_fps = cap.get(cv2.CAP_PROP_FPS)
+    if video_fps <= 0:
+        video_fps = 30.0  # fallback jika gagal membaca properti video
+    
+    # Hitung berapa milidetik durasi ideal per frame
+    frame_duration_ms = 1000.0 / video_fps
+    rospy.loginfo(f"Video FPS terdeteksi: {video_fps} (Durasi per frame: {frame_duration_ms:.2f} ms)")
+
+    yt, xt = None, None  
+
+    # ── Inisialisasi Model YOLO ───────────────
+    device = 'cuda' if torch.cuda.is_available() else 'cpu'
+    rospy.loginfo(f"Menggunakan device: {device}")
+
+    model = YOLO(MODEL_PATH)
+    model.to(device)
+
+    dummy = np.zeros((480, 640, 3), dtype=np.uint8)
+    model(dummy, verbose=False, device=device, half=(device == 'cuda'))
+    rospy.loginfo("Model YOLO siap.")
+
+    # ── Loop Utama (Satu Thread untuk File Video) ──
+    while not rospy.is_shutdown():
+        loop_start = time.time() # Catat waktu awal loop
+        centers = {}
+
+        # Ambil frame berurutan (TIDAK BOLEH MELOMPAT PADA FILE VIDEO)
+        ret, frame = cap.read()
+        
+        # Jika video habis, ulangi dari awal (looping video)
+        if not ret:
+            rospy.loginfo("Video selesai, mengulangi dari awal...")
+            cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+            continue
+
+        if yt is None:
+            yt, xt = frame.shape[:2]
+            center_x_limit = xt / 2
+
+        # Inferensi YOLO
+        infer_start = time.time()
+        results = model(frame, verbose=False, device=device, half=(device == 'cuda'))
+        infer_time = (time.time() - infer_start) * 1000.0
+
+        # Post-processing
+        process_start = time.time()
+        angle_updated = False
+
+        if results[0].boxes is not None and len(results[0].boxes) > 0:
+            boxes = results[0].boxes.xyxy.cpu().numpy()
+            classes = results[0].boxes.cls.cpu().numpy().astype(int)
+            largest_boxes = {}
+
+            for i, det in enumerate(boxes):
+                cls = classes[i]
+                x1, y1, x2, y2 = det
+                area = (x2 - x1) * (y2 - y1)
+
+                if cls not in largest_boxes or area > largest_boxes[cls]["area"]:
+                    largest_boxes[cls] = {"bbox": (x1, y1, x2, y2), "area": area}
+
+            for cls, data in largest_boxes.items():
+                x1, y1, x2, y2 = data["bbox"]
+                cx = int((x1 + x2) / 2)
+                cy = int((y1 + y2) / 2)
+                centers[cls] = (cx, cy)
+                cv2.circle(frame, (cx, cy), 5, (0, 0, 255), -1)
+
+            if 0 in centers and 1 in centers:
+                new_angle = draw_lines_and_compute_angle(
+                    frame, p1=centers[0], p2=centers[1], target_point=(center_x_limit, yt)
+                )
+                current_angle = new_angle
+                angle_updated = True
+
+        if not angle_updated:
+            current_angle = [0.0, 0.0, 0.0]
+
+        process_time = (time.time() - process_start) * 1000.0
+        publish_angle(pub)
+
+        # Hitung durasi total pemrosesan untuk frame ini
+        elapsed_time_ms = (time.time() - loop_start) * 1000.0
+
+        # ── SINKRONISASI WAKTU VIDEO ───────────────────────────────
+        # Jika processing lebih cepat dari durasi frame video asli, berikan jeda (delay)
+        delay_needed = frame_duration_ms - elapsed_time_ms
+        if delay_needed > 0:
+            time.sleep(delay_needed / 1000.0)
+        # ───────────────────────────────────────────────────────────
+
+        total_time = (time.time() - loop_start) * 1000.0
+
+        # Statistik FPS
+        fps_counter += 1
+        if time.time() - fps_timer >= 1.0:
+            fps = fps_counter
+            fps_counter = 0
+            fps_timer = time.time()
+            rospy.loginfo(f"FPS Video Tampil={fps} | Infer={infer_time:.1f} ms | Total Loop={total_time:.1f} ms")
+
+        if DEBUG:
+            output = results[0].plot()
+            cv2.putText(output, f"FPS : {fps}", (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
+            cv2.putText(output, f"Infer : {infer_time:.1f} ms", (10, 60), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
+            cv2.imshow("YOLO Detection", output)
+
+            if cv2.waitKey(1) & 0xFF == ord('q'):
+                break
+
+    cap.release()
+    cv2.destroyAllWindows()
+    rospy.loginfo("Node berhenti dengan bersih.")
+
+if __name__ == '__main__':
+    try:
+        main()
+    except rospy.ROSInterruptException:
+        pass

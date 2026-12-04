@@ -1,0 +1,25 @@
+<?xml version="1.0"?>
+<launch>
+
+  <!-- <node pkg="rosserial_python" type="serial_node.py" name="serial_node" output="screen">
+    <param name="port" value="/dev/ttyACM0"/>
+    <param name="baud" value="115200"/>
+    <param name="auto_reconnect" value="true"/>
+  </node> -->
+
+  <!-- <include file="$(find skripsi)/launch/katamaran_joy.launch" /> -->
+  <!-- <include file="$(find skripsi)/launch/simulation.launch" /> -->
+  <!-- <include file="$(find skripsi)/launch/object_detection.launch" /> -->
+
+  <!-- <include file="$(find asv_description)/launch/display.launch" /> -->
+
+  <!-- <node pkg="skripsi" type="main.py" name="Main_Controller" output="screen" /> -->
+  <!-- <node pkg="skripsi" type="yolocal" name="Cal_Yolo" output="screen" /> -->
+
+
+
+  <!-- <node pkg="skripsi" type="ColorDet.py" name="Cam_Color" output="screen" /> -->
+  <node pkg="skripsi" type="yolo8" name="Cam_Yolo" output="screen" />
+  <!-- <node pkg="skripsi" type="yolo11det" name="Cam_Yolo" output="screen" /> -->
+  <!-- <node pkg="skripsi" type="yolovideononlive" name="Cam_Yolo_nonlive" output="screen" /> -->
+</launch>

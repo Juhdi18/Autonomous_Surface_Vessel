@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+<launch>
+  
+  <!-- <node pkg="joy" type="joy_node" name="joy_node" output="screen">
+    <remap from="joy" to="/Joy/LogitechF310"/>
+    <remap from="/joy/set_feedback" to="/Joy/LogitechF310/set_feedback"/>
+  </node> -->
+
+  <node pkg="joy" type="joy_node" name="joy_node" output="screen">
+    <param name="dev" type="string" value="/dev/input/js0" />
+    <param name="deadzone" value="0.12" />
+    <param name="autorepeat_rate" value="20" />
+  </node>
+
+</launch>

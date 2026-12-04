@@ -1,0 +1,257 @@
+#!/home/juhdi/Skripsi_ws/src/skripsi/yolo39_env/bin/python
+
+import cv2
+import rospy
+import torch
+import time
+
+from geometry_msgs.msg import Twist
+from ultralytics import YOLO
+
+# ==================================================
+# KONFIGURASI
+# ==================================================
+MODEL_PATH = "/home/juhdi/Downloads/dok sementara/bestcalibration.pt"
+VIDEO_PATH = "/home/juhdi/Downloads/dok sementara/Data Kalibrasi Zn/200/209.mp4"
+
+DEBUG = True
+
+# Filter
+ALPHA_POS = 0.2
+ALPHA_VEL = 0.2
+MAX_PIXEL_JUMP = 100
+
+
+def main():
+
+    rospy.init_node("cam_node", anonymous=True)
+    pub = rospy.Publisher("/camera_angle", Twist, queue_size=10)
+
+    device = 'cuda' if torch.cuda.is_available() else 'cpu'
+    print("Device:", device)
+
+    model = YOLO(MODEL_PATH)
+    model.to(device)
+
+    cap = cv2.VideoCapture(VIDEO_PATH)
+
+    if not cap.isOpened():
+        rospy.logerr("Tidak bisa membuka video")
+        return
+
+    video_fps = cap.get(cv2.CAP_PROP_FPS)
+
+    if video_fps <= 0:
+        video_fps = 30
+
+    frame_interval = 1.0 / video_fps
+
+    rospy.loginfo(f"FPS video = {video_fps:.2f}")
+
+    # ==========================================
+    # Variabel filter
+    # ==========================================
+    prev_center_x = None
+
+    filtered_error_x = None
+    prev_filtered_error_x = None
+
+    filtered_velocity_x = 0
+
+    while not rospy.is_shutdown():
+
+        loop_start = time.time()
+
+        ret, frame = cap.read()
+
+        if not ret:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+            continue
+
+        frame_height, frame_width = frame.shape[:2]
+        image_center_x = frame_width // 2
+
+        # ==========================================
+        # YOLO
+        # ==========================================
+        results = model(
+            frame,
+            verbose=False,
+            device=device,
+            half=(device == 'cuda')
+        )
+
+        if results[0].boxes is not None and len(results[0].boxes) > 0:
+
+            boxes = results[0].boxes.xyxy.cpu().numpy()
+
+            # ==========================================
+            # Ambil bbox terbesar
+            # ==========================================
+            selected_box = None
+            largest_area = 0
+
+            for box in boxes:
+
+                x1, y1, x2, y2 = box
+
+                area = (x2 - x1) * (y2 - y1)
+
+                if area > largest_area:
+                    largest_area = area
+                    selected_box = box
+
+            if selected_box is not None:
+
+                x1, y1, x2, y2 = selected_box
+
+                center_x = int((x1 + x2) / 2)
+                center_y = int((y1 + y2) / 2)
+
+                # ==========================================
+                # Outlier rejection
+                # ==========================================
+                if prev_center_x is not None:
+
+                    if abs(center_x - prev_center_x) > MAX_PIXEL_JUMP:
+                        center_x = prev_center_x
+
+                prev_center_x = center_x
+
+                # ==========================================
+                # Error terhadap tengah gambar
+                # ==========================================
+                error_x = center_x - image_center_x
+
+                # ==========================================
+                # Low-pass posisi
+                # ==========================================
+                if filtered_error_x is None:
+
+                    filtered_error_x = error_x
+                    prev_filtered_error_x = filtered_error_x
+
+                else:
+
+                    prev_filtered_error_x = filtered_error_x
+
+                    filtered_error_x = (
+                        ALPHA_POS * error_x
+                        + (1.0 - ALPHA_POS) * filtered_error_x
+                    )
+
+                # ==========================================
+                # Velocity dari posisi yang SUDAH difilter
+                # ==========================================
+                velocity_x = (
+                    filtered_error_x - prev_filtered_error_x
+                ) / frame_interval
+
+                # ==========================================
+                # Low-pass velocity
+                # ==========================================
+                filtered_velocity_x = (
+                    ALPHA_VEL * velocity_x
+                    + (1.0 - ALPHA_VEL) * filtered_velocity_x
+                )
+
+                # ==========================================
+                # Publish ROS
+                # ==========================================
+                msg = Twist()
+
+                # Posisi (P)
+                msg.angular.y = float(filtered_error_x)
+
+                # Kecepatan (D)
+                msg.angular.z = float(filtered_velocity_x)/12
+
+                pub.publish(msg)
+
+                # ==========================================
+                # Visualisasi
+                # ==========================================
+                if DEBUG:
+
+                    cv2.rectangle(
+                        frame,
+                        (int(x1), int(y1)),
+                        (int(x2), int(y2)),
+                        (0, 255, 0),
+                        2
+                    )
+
+                    cv2.circle(
+                        frame,
+                        (center_x, center_y),
+                        5,
+                        (0, 0, 255),
+                        -1
+                    )
+
+        # ==========================================
+        # Display
+        # ==========================================
+        if DEBUG:
+
+            cv2.line(
+                frame,
+                (image_center_x, 0),
+                (image_center_x, frame_height),
+                (255, 0, 0),
+                2
+            )
+
+            text1 = (
+                f"Error X : {filtered_error_x:.1f}"
+                if filtered_error_x is not None
+                else "Error X : ---"
+            )
+
+            text2 = f"Velocity : {filtered_velocity_x:.1f}"
+
+            cv2.putText(
+                frame,
+                text1,
+                (10, 30),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.8,
+                (0, 255, 0),
+                2
+            )
+
+            cv2.putText(
+                frame,
+                text2,
+                (10, 60),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.8,
+                (0, 255, 255),
+                2
+            )
+
+            cv2.imshow("YOLO Tracking", frame)
+
+            if cv2.waitKey(1) & 0xFF == ord('q'):
+                break
+
+        # ==========================================
+        # Sinkronisasi FPS video
+        # ==========================================
+        elapsed = time.time() - loop_start
+        sleep_time = frame_interval - elapsed
+
+        if sleep_time > 0:
+            time.sleep(sleep_time)
+
+    cap.release()
+    cv2.destroyAllWindows()
+
+
+if __name__ == "__main__":
+
+    try:
+        main()
+
+    except rospy.ROSInterruptException:
+        pass

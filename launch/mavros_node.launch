@@ -1,0 +1,18 @@
+<launch>
+<!-- MAVROS node -->
+  <node name="mavros" pkg="mavros" type="mavros_node" output="screen" clear_params="true">
+
+    <!-- 1. MAVROS hanya mendengarkan data masuk di port 14555, tanpa mengunci IP localhost -->
+    <param name="fcu_url" value="udp://127.0.0.1:14555@"/>
+
+    <!-- 2. Kosongkan GCS URL agar MAVROS tidak ikut menembak ke QGC (biarkan MAVProxy yang urus) -->
+    <param name="gcs_url" value=""/>
+
+    <param name="target_system_id"   value="1"/>
+    <param name="target_component_id" value="1"/>
+    <param name="system_id"           value="255"/>
+
+    <!-- Plugin config file -->
+    <rosparam command="load" file="$(find skripsi)/config/mavros_plugins.yaml"/>
+  </node>
+</launch>

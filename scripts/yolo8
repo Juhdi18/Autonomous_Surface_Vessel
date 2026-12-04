@@ -1,0 +1,87 @@
+#!/home/juhdi/Skripsi_ws/src/skripsi/yolo39_env/bin/python
+
+import cv2
+import numpy as np
+from ultralytics import YOLO
+
+# Load model
+model = YOLO("/home/juhdi/Skripsi_ws/src/skripsi/model/best.pt")
+
+# Open camera feed atau video
+cap = cv2.VideoCapture("/home/juhdi/Skripsi_ws/src/skripsi/data/VID_20260923_162216.mp4")
+
+# Ambil dimensi video
+width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+
+# 1. Tentukan Garis Vertikal (Koordinat X di tengah layar)
+LINE_X = int(width * 0.5)
+
+# Variabel untuk Menyimpan State
+previous_positions = {}  # {track_id: (center_x, center_y)}
+in_ids = set()           # Set ID objek yang masuk (Kiri ke Kanan)
+out_ids = set()          # Set ID objek yang keluar (Kanan ke Kiri)
+
+while cap.isOpened():
+    success, frame = cap.read()
+    if not success:
+        break
+
+    # 2. Jalankan YOLOv8 dengan ByteTrack
+    results = model.track(frame, persist=True, tracker="bytetrack.yaml", verbose=False)
+
+    # 3. Gambar Garis Vertikal Penghitung (dari y=0 sampai y=height)
+    cv2.line(frame, (LINE_X, 0), (LINE_X, height), (0, 255, 255), 2)
+    cv2.putText(frame, "COUNTING LINE", (LINE_X + 10, 30),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
+
+    if results[0].boxes is not None and results[0].boxes.id is not None:
+        boxes = results[0].boxes.xyxy.cpu().numpy()
+        track_ids = results[0].boxes.id.int().cpu().numpy()
+        clss = results[0].boxes.cls.int().cpu().numpy()
+
+        for box, track_id, cls in zip(boxes, track_ids, clss):
+            x1, y1, x2, y2 = box
+            
+            # Hitung titik tengah (centroid) Bounding Box
+            center_x = int((x1 + x2) / 2)
+            center_y = int((y1 + y2) / 2)
+
+            # Gambar titik tengah objek
+            cv2.circle(frame, (center_x, center_y), 4, (0, 0, 255), -1)
+
+            # 4. Cek Pergerakan Berdasarkan Sumbu X
+            if track_id in previous_positions:
+                prev_x, prev_y = previous_positions[track_id]
+
+                # --- Skenario 1: IN - Bergerak dari KIRI ke KANAN ---
+                if prev_x < LINE_X and center_x >= LINE_X:
+                    if track_id not in in_ids:
+                        in_ids.add(track_id)
+
+                # --- Skenario 2: OUT - Bergerak dari KANAN ke KIRI ---
+                elif prev_x > LINE_X and center_x <= LINE_X:
+                    if track_id not in out_ids:
+                        out_ids.add(track_id)
+
+            # Update posisi terakhir objek
+            previous_positions[track_id] = (center_x, center_y)
+
+            # Visualisasi Bounding Box
+            cv2.rectangle(frame, (int(x1), int(y1)), (int(x2), int(y2)), (0, 255, 0), 2)
+
+    # 5. Tampilkan Counter di Layar
+    cv2.rectangle(frame, (20, 20), (250, 100), (0, 0, 0), -1)
+    cv2.putText(frame, f"IN  : {len(in_ids)}", (30, 50),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2)
+    cv2.putText(frame, f"OUT : {len(out_ids)}", (30, 85),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 255), 2)
+
+    # Tampilkan Frame
+    cv2.imshow("YOLOv8 Line Counter", frame)
+
+    if cv2.waitKey(1) & 0xFF == ord("q"):
+        break
+
+cap.release()
+cv2.destroyAllWindows()

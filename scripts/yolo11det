@@ -1,0 +1,319 @@
+#!/home/juhdi/Skripsi_ws/src/skripsi/yolo39_env/bin/python
+
+"""
+cam_node_fixed.py
+=================
+Sistem Deteksi Objek YOLO Terintegrasi ROS untuk Skripsi.
+Fitur & Metrik Validasi yang Tersedia:
+  1. Pipeline Multi-threading untuk kamera (Bebas lag/buffer menumpuk).
+  2. Kalkulasi real-time Akurasi Deteksi Lengkap (Detection Rate %) per detik.
+  3. Ekstraksi otomatis Confidence Objek Terbesar per kelas (Skala Persen 0-100%).
+  4. Perhitungan dimensi ukuran fisik Bounding Box (Lebar x Tinggi dalam px).
+  5. Navigasi robot via topik aktif '/cmd_vel'.
+  6. Dokumentasi & logging data pengujian via topik khusus '/yolo_object_stats'.
+"""
+
+import threading
+from collections import deque
+
+import cv2
+import numpy as np
+import rospy
+import torch
+import time
+from geometry_msgs.msg import Twist
+from ultralytics import YOLO
+
+from GeometryUtils import draw_lines_and_compute_angle
+
+torch.backends.cudnn.benchmark = True
+
+# ──────────────────────────────────────────────
+# Konfigurasi Sistem
+# ──────────────────────────────────────────────
+MODEL_PATH  = '/home/juhdi/Skripsi_ws/src/skripsi/model/bestn.pt'
+VIDEO_PATH  = '/dev/video0'
+TARGET_HZ   = 30       
+DEBUG       = True     # Set ke False saat pengujian aktual/deploy lapangan tanpa GUI
+
+# ──────────────────────────────────────────────
+# Shared State (Thread-Safe Memory)
+# ──────────────────────────────────────────────
+frame_buffer   = deque(maxlen=1)   # Hanya menyimpan 1 frame terbaru di memori
+buffer_lock    = threading.Lock()
+
+angle_lock     = threading.Lock()
+current_angle  = [0.0, 0.0, 0.0]  # [angle_x, angle_y, angular_z]
+
+stop_event     = threading.Event() # Sinyal interupsi thread penangkap video
+
+# ──────────────────────────────────────────────
+# Thread Function: Kamera Hardware Capture
+# ──────────────────────────────────────────────
+def capture_thread_fn(cap):
+    """Mengambil frame secara paralel tanpa membebani proses inferensi AI."""
+    while not stop_event.is_set() and not rospy.is_shutdown():
+        cap.grab()
+        ret, frame = cap.retrieve()
+        if not ret:
+            rospy.logwarn("Capture: Gagal membaca hardware kamera, mencoba kembali...")
+            continue
+        with buffer_lock:
+            frame_buffer.append(frame)
+
+# ──────────────────────────────────────────────
+# ROS Publisher Helpers
+# ──────────────────────────────────────────────
+def publish_angle(pub, angle_data, fps_val, cap_t, inf_t, proc_t, tot_t):
+    """Publish data koordinat sudut dan performa komputasi ke /camera_angle."""
+    twist = Twist()
+    twist.angular.z = angle_data[2]  # kemudi angular_z
+    twist.angular.y = fps_val        # Frame Per Second efektif
+    twist.angular.x = cap_t          # Waktu tangkap gambar (ms)
+    twist.linear.x  = inf_t          # Kecepatan inferensi model (ms)
+    twist.linear.y  = proc_t         # Waktu kalkulasi algoritma geometri (ms)
+    twist.linear.z  = tot_t          # Total waktu siklus loop (ms)
+    pub.publish(twist)
+
+def publish_cmd_vel(pub, angle_data, status_terdeteksi):
+    """
+    Publish kontrol pergerakan dinamis robot ke topik /cmd_vel.
+    Jika target terdeteksi penuh, jalankan robot dan belok sesuai sudut angular_z.
+    Jika target hilang, kunci rem robot (0.0) demi keselamatan objek fisik.
+    """
+    cmd = Twist()
+    if status_terdeteksi:
+        cmd.linear.x  = 0.2           # Kecepatan linear maju konstan (m/s)
+        cmd.angular.z = angle_data[2] # Arah kemudi berbasis deviasi objek
+    else:
+        cmd.linear.x  = 0.0
+        cmd.angular.z = 0.0
+    pub.publish(cmd)
+
+# ──────────────────────────────────────────────
+# Main Program Loop
+# ──────────────────────────────────────────────
+def main():
+    # Inisialisasi Metrik & Timer
+    fps = 0
+    fps_counter = 0
+    fps_timer = time.time()
+
+    # Metrik Validasi Riset
+    total_frames_in_sec = 0
+    detected_frames_in_sec = 0
+    detection_rate = 0.0
+
+    global current_angle
+
+    # ── Inisialisasi Node ROS ──────────────────
+    rospy.init_node('Cam_node', anonymous=True)
+    pub_angle   = rospy.Publisher('/camera_angle', Twist, queue_size=10)
+    pub_cmd_vel = rospy.Publisher('/cmd_vel', Twist, queue_size=10)
+    pub_stats   = rospy.Publisher('/yolo_object_stats', Twist, queue_size=10)
+
+    # ── Konfigurasi Perangkat Kamera ───────────
+    cap = cv2.VideoCapture(VIDEO_PATH, cv2.CAP_V4L2)
+    cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
+    cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)   
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+
+    if not cap.isOpened():
+        rospy.logerr(f"Hardware Error: Kamera gagal dibuka pada port {VIDEO_PATH}")
+        return
+
+    yt, xt = None, None  
+    
+    # Menjalankan Threading Kamera
+    cap_thread = threading.Thread(target=capture_thread_fn, args=(cap,), daemon=True)
+    cap_thread.start()
+    rospy.loginfo("Sistem Kamera Multi-threading Aktif.")
+
+    # ── Akselerasi GPU NVIDIA CUDA ──────────────
+    device = 'cuda' if torch.cuda.is_available() else 'cpu'
+    rospy.loginfo(f"Sistem Komputasi Berjalan pada Device: {device}")
+
+    model = YOLO(MODEL_PATH)
+    model.to(device)
+
+    # Langkah Pemanasan Grafis (Warm-up Model)
+    dummy = np.zeros((480, 640, 3), dtype=np.uint8)
+    model(dummy, verbose=False, device=device, half=(device == 'cuda'))
+    rospy.loginfo("Model Kecerdasan Buatan YOLO Siap Digunakan.")
+
+    # Memori Penampung Informasi Statistik Objek Terbesar
+    largest_obj_info = {}
+
+    while not rospy.is_shutdown():
+        loop_start = time.time()
+        centers = {}
+
+        # Mengambil Frame dari Buffer Terbaru
+        capture_start = time.time()
+        with buffer_lock:
+            if not frame_buffer:
+                continue
+            frame = frame_buffer[-1].copy()
+        capture_time = (time.time() - capture_start) * 1000.0
+
+        if yt is None:
+            yt, xt = frame.shape[:2]
+            center_x_limit = xt / 2
+
+        # Proses Inferensi Kecerdasan Buatan (YOLO)
+        infer_start = time.time()
+        results = model(frame, verbose=False, device=device, half=(device == 'cuda'))
+        infer_time = (time.time() - infer_start) * 1000.0
+
+        process_start = time.time()
+        angle_updated = False
+        
+        # Akumulasi total frame masuk untuk penyusunan Detection Rate
+        total_frames_in_sec += 1
+
+        if results[0].boxes is not None and len(results[0].boxes) > 0:
+            boxes = results[0].boxes.xyxy.cpu().numpy()
+            classes = results[0].boxes.cls.cpu().numpy().astype(int)
+            confidences = results[0].boxes.conf.cpu().numpy()
+
+            largest_boxes = {}
+
+            # Menyaring dan Mencari Bounding Box dengan Luas Area Terbesar
+            for i, det in enumerate(boxes):
+                cls = classes[i]
+                x1, y1, x2, y2 = det
+                conf = confidences[i]
+                w = int(x2 - x1)       
+                h = int(y2 - y1)       
+                area = w * h
+
+                if cls not in largest_boxes or area > largest_boxes[cls]["area"]:
+                    largest_boxes[cls] = {
+                        "bbox": (x1, y1, x2, y2),
+                        "area": area,
+                        "conf": conf,  
+                        "size": (w, h) 
+                    }
+
+            for cls, data in largest_boxes.items():
+                x1, y1, x2, y2 = data["bbox"]
+                cx = int((x1 + x2) / 2)
+                cy = int((y1 + y2) / 2)
+                centers[cls] = (cx, cy)
+                cv2.circle(frame, (cx, cy), 5, (0, 0, 255), -1)
+                
+                # Memasukkan data ter-filter ke dalam memori
+                largest_obj_info[cls] = {
+                    "conf": data["conf"],
+                    "size": data["size"]
+                }
+
+            # Validasi Kelayakan Deteksi (Wajib Kelas 0 dan Kelas 1 Ditemukan Bersamaan)
+            if 0 in centers and 1 in centers:
+                new_angle = draw_lines_and_compute_angle(
+                    frame,
+                    p1=centers[0],
+                    p2=centers[1],
+                    target_point=(center_x_limit, yt),
+                )
+                with angle_lock:
+                    current_angle = new_angle
+                angle_updated = True 
+                detected_frames_in_sec += 1
+
+        if not angle_updated:
+            with angle_lock:
+                current_angle = [0.0, 0.0, 0.0]
+
+        process_time = (time.time() - process_start) * 1000.0
+        total_time = (time.time() - loop_start) * 1000.0
+        fps_counter += 1
+
+        # ── Eksekusi ROS Publishing Pipeline ──────
+        publish_angle(pub_angle, current_angle, fps, capture_time, infer_time, process_time, total_time)
+        publish_cmd_vel(pub_cmd_vel, current_angle, angle_updated)
+
+        # ── Manajemen Log Berkala & Proteksi Memory (Interval 1 Detik) ──
+        if time.time() - fps_timer >= 1.0:
+            fps = fps_counter
+            fps_counter = 0
+            
+            # Penghitungan Formulasi Persentase Uji Detection Rate
+            if total_frames_in_sec > 0:
+                detection_rate = (detected_frames_in_sec / total_frames_in_sec) * 100.0
+            else:
+                detection_rate = 0.0
+
+            rospy.loginfo(
+                f"STATS -> FPS={fps} | Det.Rate={detection_rate:.1f}% | "
+                f"Inference={infer_time:.1f} ms"
+            )
+            
+            # Pembuatan Objek Twist untuk Mengirim Log Data ke ROS Topic
+            stats_msg = Twist()
+
+            # Pengamanan Ekstra & Publish Data Terfilter Ke ROS Topik Khusus
+            for cls in [0, 1]:
+                if cls in largest_obj_info:
+                    info = largest_obj_info[cls]
+                    conf_percent = info['conf'] * 100.0
+                    bbox_w = info['size'][0]
+                    bbox_h = info['size'][1]
+
+                    rospy.loginfo(
+                        f" [Kelas {cls} Terbesar] Conf: {conf_percent:.1f}% | "
+                        f"BBox Size: {bbox_w}x{bbox_h} px"
+                    )
+
+                    if cls == 0:
+                        stats_msg.linear.x = conf_percent
+                        stats_msg.linear.y = bbox_w
+                        stats_msg.linear.z = bbox_h
+                    elif cls == 1:
+                        stats_msg.angular.x = conf_percent
+                        stats_msg.angular.y = bbox_w
+                        stats_msg.angular.z = bbox_h
+                # else:
+                    # rospy.logwarn(f" [Kelas {cls}] Tidak ditemukan pada window detik ini.")
+                    # if cls == 0:
+                    #     stats_msg.linear.x, stats_msg.linear.y, stats_msg.linear.z = 0.0, 0.0, 0.0
+                    # elif cls == 1:
+                    #     stats_msg.angular.x, stats_msg.angular.y, stats_msg.angular.z = 0.0, 0.0, 0.0
+
+            # Publikasikan data statistik komprehensif ke topik /yolo_object_stats
+            pub_stats.publish(stats_msg)
+            
+            # Proteksi Memory: Bersihkan dictionary agar tidak membawa data kadaluwarsa
+            largest_obj_info.clear()
+
+            # Reset Parameter Penghitung Waktu
+            total_frames_in_sec = 0
+            detected_frames_in_sec = 0
+            fps_timer = time.time()
+
+        # ── Rendering Tampilan GUI Visual (DEBUG MODE) ──
+        if DEBUG:
+            output = results[0].plot()
+
+            # Menggambar data performa global sistem pada layar
+            cv2.putText(output, f"FPS: {fps}", (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
+            cv2.putText(output, f"Det Rate: {detection_rate:.1f}%", (10, 55), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
+
+            cv2.imshow("YOLO Detection", output)
+            if cv2.waitKey(1) & 0xFF == ord('q'):
+                break
+
+    # ── Penutupan Layanan Bersih (Cleanup) ──────
+    rospy.loginfo("Sistem Berhenti: Melepas kamera hardware dan menutup thread...")
+    stop_event.set()
+    cap_thread.join(timeout=2.0)
+    cap.release()
+    cv2.destroyAllWindows()
+    rospy.loginfo("ROS Node Berhasil Dihentikan dengan Bersih.")
+
+if __name__ == '__main__':
+    try:
+        main()
+    except rospy.ROSInterruptException:
+        pass

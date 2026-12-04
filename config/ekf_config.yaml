@@ -1,0 +1,63 @@
+# Konfigurasi untuk navsat_transform_node
+navsat_transform_node:
+  frequency: 50.0
+  delay: 0.0
+  magnetic_declination_radians: 0.0
+  yaw_offset: 0.0
+  zero_altitude: true
+  broadcast_utm_transform: true
+  publish_filtered_gps: true
+  use_odometry_yaw: false
+  wait_for_datum: false
+  
+  # Topic names - PERHATIKAN TOPIK YANG BENAR
+  imu0: "/imu/data"
+  gps0: "/gps/fix"
+  odometry0: "/odometry/filtered"  # Output dari EKF
+  
+  # Frame names
+  imu_frame_id: "imu_link"
+  base_link_frame_id: "base_link"
+  world_frame_id: "map"
+  utm_zone: "50S"
+
+# Konfigurasi untuk EKF
+ekf_localization_node:
+  frequency: 50.0
+  sensor_timeout: 0.1
+  two_d_mode: false
+  transform_time_offset: 0.0
+  transform_timeout: 0.0
+  print_diagnostics: true
+  debug: false
+  
+  # Input topics - PERHATIKAN INI!
+  imu0: "/imu/data"
+  gps0: "/gps/fix"  # Langsung pakai GPS sebagai input
+  
+  # Frame configuration
+  map_frame: "map"
+  odom_frame: "odom" 
+  base_link_frame: "base_link"
+  world_frame: "map"  # Ubah ke "map"
+  
+  # IMU configuration [X, Y, Z, roll, pitch, yaw, X_vel, Y_vel, Z_vel, roll_vel, pitch_vel, yaw_vel, X_acc, Y_acc, Z_acc]
+  imu0_config: [false, false, false,   # Position (X, Y, Z)
+                false, false, false,   # Orientation (roll, pitch, yaw) - set false jika IMU tidak reliable
+                false, false, false,   # Linear velocity (X, Y, Z)
+                false, false, true,    # Angular velocity (roll, pitch, yaw) - yaw_vel true
+                true,  true,  true]    # Linear acceleration (X, Y, Z)
+  
+  # GPS configuration
+  gps0_config: [true,  true,  true,    # Position (X, Y, Z)
+                false, false, false,   # Orientation
+                false, false, false,   # Linear velocity
+                false, false, false,   # Angular velocity
+                false, false, false]   # Linear acceleration
+  
+  # Differential settings
+  imu0_differential: false
+  gps0_differential: false
+  
+  # Thresholds
+  gps0_pose_rejection_threshold: 15.0

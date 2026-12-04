@@ -1,0 +1,15 @@
+<launch>
+
+  <!-- ============ LIDAR AND CLUSTERING NODE ============ -->
+  <include file="$(find rplidar_ros)/launch/view_rplidar_a1.launch">
+  </include>
+
+  <node pkg="laser_filters" type="scan_to_scan_filter_chain" output="screen" name="laser_filter">
+      <rosparam command="load" file="$(find asv)/config/shadow_filters_example.yaml" />
+  </node>
+  <node pkg="asv" type="laser_to_pointcloud_node.py" name="laser_to_pointcloud" output="screen"/>
+  <node pkg="multi_object_tracking_lidar" type="kf_tracker" name="kf_tracker" output="screen">
+  </node>
+  <node pkg="tf2_ros" type="static_transform_publisher" name="static_tf_cluster0" args="0 0 0 0 0 0 laser map"/>
+  
+</launch>

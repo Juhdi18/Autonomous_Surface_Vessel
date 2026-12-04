@@ -1,0 +1,12 @@
+plugin_whitelist:
+  - sys_status
+  - imu
+  - global_position
+  - local_position
+  - mission
+  - command
+  - setpoint_position
+  - param
+  - rc_io
+  - waypoint
+  - home_position

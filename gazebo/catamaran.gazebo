@@ -1,0 +1,231 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+
+<!-- Hapus seluruh blok plugin uuv_plugin -->
+<!-- Ganti dengan Gazebo buoyancy sederhana -->
+<!-- <gazebo>
+  <plugin name="gazebo_ros_buoyancy" filename="libBuoyancyPlugin.so">
+    <fluid_density>1028</fluid_density>
+    <link name="base_footprint">
+      <volume>0.02257</volume>  
+      <center_of_volume>0 0 0</center_of_volume>
+    </link>
+  </plugin>
+</gazebo> -->
+  <!-- ============================================================
+       GAZEBO: PROPERTI FISIK HULL
+       ============================================================ -->
+  <gazebo reference="hull_port_link">
+    <material>Gazebo/DarkGrey</material>
+    <mu1>0.6</mu1>
+    <mu2>0.5</mu2>
+    <kp>800000.0</kp>
+    <kd>80.0</kd>
+    <selfCollide>false</selfCollide>
+    <gravity>true</gravity>
+  </gazebo>
+
+  <gazebo reference="hull_port_bow_link">
+    <material>Gazebo/DarkGrey</material>
+    <mu1>0.4</mu1><mu2>0.3</mu2>
+    <selfCollide>false</selfCollide>
+  </gazebo>
+
+  <gazebo reference="hull_starboard_link">
+    <material>Gazebo/DarkGrey</material>
+    <mu1>0.6</mu1>
+    <mu2>0.5</mu2>
+    <kp>800000.0</kp>
+    <kd>80.0</kd>
+    <selfCollide>false</selfCollide>
+    <gravity>true</gravity>
+  </gazebo>
+
+  <gazebo reference="hull_starboard_bow_link">
+    <material>Gazebo/DarkGrey</material>
+    <mu1>0.4</mu1><mu2>0.3</mu2>
+    <selfCollide>false</selfCollide>
+  </gazebo>
+
+  <!-- ============================================================
+       GAZEBO: CROSS-BAR
+       ============================================================ -->
+  <gazebo reference="crossbar_front_link">
+    <material>Gazebo/Black</material>
+    <mu1>0.4</mu1><mu2>0.3</mu2>
+    <kp>500000.0</kp><kd>50.0</kd>
+    <selfCollide>false</selfCollide>
+  </gazebo>
+
+  <gazebo reference="crossbar_rear_link">
+    <material>Gazebo/Black</material>
+    <mu1>0.4</mu1><mu2>0.3</mu2>
+    <kp>500000.0</kp><kd>50.0</kd>
+    <selfCollide>false</selfCollide>
+  </gazebo>
+
+  <!-- ============================================================
+       GAZEBO: PAYLOAD
+       ============================================================ -->
+  <gazebo reference="payload_link">
+    <material>Gazebo/DarkGrey</material>
+    <mu1>0.5</mu1><mu2>0.4</mu2>
+    <kp>600000.0</kp><kd>60.0</kd>
+    <selfCollide>false</selfCollide>
+  </gazebo>
+
+  <!-- ============================================================
+       GAZEBO: THRUSTER & PROPELLER (semua 4 unit via macro)
+       ============================================================ -->
+  <xacro:macro name="gazebo_thruster" params="name">
+    <gazebo reference="thruster_${name}_link">
+      <material>Gazebo/DarkGrey</material>
+      <mu1>0.2</mu1><mu2>0.2</mu2>
+      <kp>100000.0</kp><kd>10.0</kd>
+      <selfCollide>false</selfCollide>
+    </gazebo>
+    <gazebo reference="propeller_${name}_link">
+      <material>Gazebo/Grey</material>
+      <mu1>0.1</mu1><mu2>0.1</mu2>
+      <kp>50000.0</kp><kd>5.0</kd>
+      <selfCollide>false</selfCollide>
+    </gazebo>
+  </xacro:macro>
+
+  <xacro:gazebo_thruster name="FL"/>
+  <xacro:gazebo_thruster name="FR"/>
+  <xacro:gazebo_thruster name="RL"/>
+  <xacro:gazebo_thruster name="RR"/>
+
+  <!-- ============================================================
+       GAZEBO: SENSOR LINKS
+       ============================================================ -->
+  <gazebo reference="camera_link"><material>Gazebo/Black</material></gazebo>
+  <gazebo reference="imu_link"><material>Gazebo/Green</material></gazebo>
+  <gazebo reference="gps_link"><material>Gazebo/Yellow</material></gazebo>
+
+  <!-- ============================================================
+       PLUGIN: ros_control (untuk spin propeller via ROS)
+       ============================================================ -->
+  <gazebo>
+    <plugin name="gazebo_ros_control" filename="libgazebo_ros_control.so">
+      <robotNamespace>/catamaran</robotNamespace>
+      <robotSimType>gazebo_ros_control/DefaultRobotHWSim</robotSimType>
+    </plugin>
+  </gazebo>
+
+  <!-- ============================================================
+       PLUGIN: KAMERA DEPAN
+       Topik: /catamaran/camera/image_raw
+               /catamaran/camera/camera_info
+       ============================================================ -->
+  <gazebo reference="camera_link">
+    <sensor type="camera" name="front_camera">
+      <update_rate>30.0</update_rate>
+      <always_on>true</always_on>
+      <visualize>true</visualize>
+      <camera name="front_camera">
+        <horizontal_fov>1.3962634</horizontal_fov>
+        <image>
+          <width>640</width>
+          <height>480</height>
+          <format>R8G8B8</format>
+        </image>
+        <clip><near>0.02</near><far>100.0</far></clip>
+        <noise>
+          <type>gaussian</type>
+          <mean>0.0</mean>
+          <stddev>0.007</stddev>
+        </noise>
+      </camera>
+      <plugin name="camera_controller" filename="libgazebo_ros_camera.so">
+        <alwaysOn>true</alwaysOn>
+        <updateRate>30.0</updateRate>
+        <cameraName>catamaran/camera</cameraName>
+        <imageTopicName>image_raw</imageTopicName>
+        <cameraInfoTopicName>camera_info</cameraInfoTopicName>
+        <frameName>camera_optical_link</frameName>
+        <hackBaseline>0.0</hackBaseline>
+        <distortionK1>0.0</distortionK1>
+        <distortionK2>0.0</distortionK2>
+        <distortionK3>0.0</distortionK3>
+        <distortionT1>0.0</distortionT1>
+        <distortionT2>0.0</distortionT2>
+      </plugin>
+    </sensor>
+  </gazebo>
+
+  <!-- ============================================================
+       PLUGIN: IMU
+       Topik: /catamaran/imu/data
+       ============================================================ -->
+  <gazebo reference="imu_link">
+    <sensor type="imu" name="imu_sensor">
+      <update_rate>100.0</update_rate>
+      <always_on>true</always_on>
+      <visualize>false</visualize>
+      <imu>
+        <angular_velocity>
+          <x><noise type="gaussian"><mean>0</mean><stddev>1.96e-4</stddev><bias_mean>0</bias_mean><bias_stddev>0</bias_stddev></noise></x>
+          <y><noise type="gaussian"><mean>0</mean><stddev>1.96e-4</stddev><bias_mean>0</bias_mean><bias_stddev>0</bias_stddev></noise></y>
+          <z><noise type="gaussian"><mean>0</mean><stddev>1.96e-4</stddev><bias_mean>0</bias_mean><bias_stddev>0</bias_stddev></noise></z>
+        </angular_velocity>
+        <linear_acceleration>
+          <x><noise type="gaussian"><mean>0</mean><stddev>1.7e-2</stddev><bias_mean>0.1</bias_mean><bias_stddev>0.001</bias_stddev></noise></x>
+          <y><noise type="gaussian"><mean>0</mean><stddev>1.7e-2</stddev><bias_mean>0.1</bias_mean><bias_stddev>0.001</bias_stddev></noise></y>
+          <z><noise type="gaussian"><mean>0</mean><stddev>1.7e-2</stddev><bias_mean>0.1</bias_mean><bias_stddev>0.001</bias_stddev></noise></z>
+        </linear_acceleration>
+      </imu>
+      <plugin name="imu_plugin" filename="libgazebo_ros_imu_sensor.so">
+        <topicName>/catamaran/imu/data</topicName>
+        <bodyName>imu_link</bodyName>
+        <updateRateHZ>100.0</updateRateHZ>
+        <gaussianNoise>0.01</gaussianNoise>
+        <xyzOffset>0 0 0</xyzOffset>
+        <rpyOffset>0 0 0</rpyOffset>
+        <frameName>imu_link</frameName>
+        <initialOrientationAsReference>false</initialOrientationAsReference>
+      </plugin>
+    </sensor>
+  </gazebo>
+
+  <!-- ============================================================
+       PLUGIN: GPS
+       Topik: /catamaran/gps/fix
+               /catamaran/gps/fix_velocity
+       ============================================================ -->
+
+  <gazebo>
+    <plugin name="gps_plugin" filename="libhector_gazebo_ros_gps.so">
+      <updateRate>5.0</updateRate>
+      <bodyName>base_link</bodyName> <frameId>gps_link</frameId>
+      <topicName>/catamaran/gps/fix</topicName>
+      <velocityTopicName>/catamaran/gps/fix_velocity</velocityTopicName>
+      <referenceLatitude>-7.250445</referenceLatitude>
+      <referenceLongitude>112.768845</referenceLongitude>
+      <referenceAltitude>0.0</referenceAltitude>
+    </plugin>
+  </gazebo>
+
+  <!-- ============================================================
+       TRANSMISI ros_control — 4 propeller (VelocityJointInterface)
+       ============================================================ -->
+  <xacro:macro name="propeller_transmission" params="name">
+    <transmission name="propeller_${name}_trans">
+      <type>transmission_interface/SimpleTransmission</type>
+      <joint name="propeller_${name}_joint">
+        <hardwareInterface>hardware_interface/VelocityJointInterface</hardwareInterface>
+      </joint>
+      <actuator name="propeller_${name}_motor">
+        <hardwareInterface>hardware_interface/VelocityJointInterface</hardwareInterface>
+        <mechanicalReduction>1</mechanicalReduction>
+      </actuator>
+    </transmission>
+  </xacro:macro>
+
+  <xacro:propeller_transmission name="FL"/>
+  <xacro:propeller_transmission name="FR"/>
+  <xacro:propeller_transmission name="RL"/>
+  <xacro:propeller_transmission name="RR"/>
+
+</robot>

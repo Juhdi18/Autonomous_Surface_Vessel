@@ -1,0 +1,13 @@
+<launch>
+
+  <!-- 3. Sensor Bridge -->
+  <node pkg="skripsi" type="inject_gps_imu.py"
+        name="sensor_bridge" output="screen"/>
+
+  <!-- 4. MAVROS -->
+  <include file="$(find skripsi)/launch/mavros_node.launch"/>
+
+  <!-- 5. Robot Controller -->
+  <node pkg="skripsi" type="robot_controller.py"
+        name="robot_controller" output="screen"/>
+</launch>

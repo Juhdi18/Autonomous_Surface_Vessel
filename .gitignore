@@ -1,0 +1,10 @@
+*.pt
+*.bag
+*.bag.active
+*.mp4
+*.avi
+__pycache__/
+output/
+yolo39_env/
+*.whl
+data/
